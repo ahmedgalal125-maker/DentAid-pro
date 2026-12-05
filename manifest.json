@@ -1,0 +1,2 @@
+{"name":"DentAid Pro","short_name":"DentAid","start_url":"./","display":"standalone","background_color":"#17202a","theme_color":"#17202a",
+"icons":[{"src":"icon-180.png","sizes":"180x180","type":"image/png"},{"src":"icon-512.png","sizes":"512x512","type":"image/png"}]}
