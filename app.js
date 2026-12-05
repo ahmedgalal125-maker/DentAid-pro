@@ -82,6 +82,33 @@ function openWhatsApp(p,a=null){
   );
 }
 
+/* generic chat icon; uses whatsapp.png instead if that file is next to the app */
+let waImage=false;
+{const i=new Image();i.onload=()=>{waImage=true;if(user&&['dashboard','appointments','file'].includes(view))render()};i.src='whatsapp.png';}
+const waLabel=()=>(waImage?'<img src="whatsapp.png" alt="" class="wa-ic">':
+  '<svg class="wa-ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/></svg>')+L('واتساب','WhatsApp');
+
+/* ---------- tooth chart (FDI) ---------- */
+document.head.insertAdjacentHTML('beforeend',`<style>
+.wa-ic{width:18px;height:18px;vertical-align:middle;margin-inline-end:6px}
+.chart{direction:ltr;overflow-x:auto;margin:8px 0}
+.jaw{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin-bottom:8px}
+.chart button.tooth{min-width:0;width:100%;margin:0;padding:9px 0;font-size:13px;background:#fff;color:#123;border:1px solid #9ab;border-radius:6px}
+.chart button.tooth.on{background:#1565c0;color:#fff;border-color:#1565c0}
+</style>`);
+const range=(a,b)=>Array.from({length:Math.abs(b-a)+1},(_,i)=>a<b?a+i:a-i);
+/* each row is one quadrant, so the buttons stay large enough on a phone */
+const quad=(a,b)=>`<div class="jaw">${range(a,b).map(n=>`<button type="button" class="tooth" data-act="tooth" data-id="${n}">${n}</button>`).join('')}</div>`;
+const toothChart=()=>`<div class="chart">
+  <small>${L('علوي يمين المريض / علوي شمال','Upper right / Upper left')}</small>${quad(18,11)}${quad(21,28)}
+  <small>${L('سفلي يمين المريض / سفلي شمال','Lower right / Lower left')}</small>${quad(48,41)}${quad(31,38)}
+  <details><summary>${L('الأسنان اللبني','Primary teeth')}</summary>${quad(55,51)}${quad(61,65)}${quad(85,81)}${quad(71,75)}</details></div>`;
+const teethList=()=>{const x=$('#teeth').value.trim();return x.split(/^[\d\s,،]+$/.test(x)?/[\s,،]+/:/[,،]+/).map(t=>t.trim()).filter(Boolean)};
+function markTeeth(){
+  const sel=new Set(teethList());
+  document.querySelectorAll('.tooth').forEach(b=>{const on=sel.has(b.dataset.id);b.classList.toggle('on',on);b.setAttribute('aria-pressed',on)});
+}
+
 function go(v,p){view=v;param=p??null;render();scrollTo(0,0)}
 const field=(id,label,val='',type='text')=>`<label for="${id}">${label}</label><input id="${id}" type="${type}" value="${esc(val)}" autocomplete="off">`;
 const area=(id,label,val='')=>`<label for="${id}">${label}</label><textarea id="${id}" rows="3">${esc(val)}</textarea>`;
@@ -92,7 +119,7 @@ function apptCards(list,del){
   return list.map(a=>{const p=patient(a.pid)||{};return `<div class="card"><b>${esc(p.name)}</b> (${esc(a.pid)})<br>
   ${esc(a.date)} — ${esc(a.time)} — <span dir="ltr">${esc(p.phone)}</span><br>${esc(a.reason)}<br>${L(...STATUS[a.status])}
   <div class="row">
-  <button class="green" data-act="whatsappAppt" data-id="${a.id}">${L('🟢 واتساب','🟢 WhatsApp')}</button>
+  <button class="green" data-act="whatsappAppt" data-id="${a.id}">${waLabel()}</button>
   <button class="green" data-act="present" data-id="${a.id}">${L('حضر','Present')}</button>
   <button class="gray" data-act="absent" data-id="${a.id}">${L('لم يحضر','Absent')}</button>
   ${del?`<button class="red" data-act="delAppt" data-id="${a.id}">${L('حذف','Delete')}</button>`:''}</div></div>`}).join('');
@@ -154,7 +181,7 @@ function visitForm(v){
   return `<div class="card">${v?'':`<label for="tid">${L('العلاج','Treatment')}</label><select id="tid"><option value="">${L('➕ علاج جديد','➕ New treatment')}</option>
     ${open.map(x=>`<option value="${x.id}">${esc(x.desc||L('علاج','Treatment'))} — ${L('المتبقي','Remaining')} ${fmt(x.total-paidOn(x.id))}</option>`).join('')}</select>`}
   ${field('complaint',L('الشكوى','Complaint'),v?.complaint)}${field('diagnosis',L('التشخيص','Diagnosis'),v?.diagnosis)}
-  ${field('teeth',L('السن المعني','Tooth'),v?.teeth)}${field('procedure',L('الإجراء الطبي','Procedure'),v?.procedure)}
+  ${field('teeth',L('السن المعني','Tooth'),v?.teeth)}${toothChart()}${field('procedure',L('الإجراء الطبي','Procedure'),v?.procedure)}
   ${field('total',L('الإجمالي (ج.م)','Total (EGP)'),t?t.total:v?0:'','number')}${field('paid',L('المدفوع (ج.م)','Paid (EGP)'),v?v.paid:'','number')}
   ${field('vdate',L('تاريخ ووقت الحضور','Visit date & time'),v?v.date:nowStamp(),'datetime-local')}
   <button class="green full" data-act="saveVisit" data-id="${v?v.id:''}">${L('حفظ الزيارة','Save visit')}</button></div>`;
@@ -196,7 +223,16 @@ const accCard=(title,d)=>`<div class="card"><b>${title}</b><br>${ROWS.map(([k,a,
 
 function drawAccounts(){
   const ym=val('month');if(!/^\d{4}-\d{2}$/.test(ym))return;
-  $('#month_out').innerHTML=accCard(L('💰 حسابات شهر ','💰 Month ')+ym,monthAccounts(ym));
+  $('#month_out').innerHTML=accCard(L('💰 حسابات شهر ','💰 Month ')+ym,monthAccounts(ym))+expenseCards(ym);
+}
+
+function expenseCards(ym){
+  const list=(db.expenses||[]).filter(x=>x.date.startsWith(ym)).sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
+  return `<h3>${L('مصروفات الشهر','Month expenses')}</h3>`+(list.length?list.map(x=>`<div class="card"><b>${esc(x.title)}</b> — ${fmt(x.amount)}<br>
+  ${esc(L(...(CATS[x.cat]||[x.cat,x.cat])))} — <span dir="ltr">${esc(x.date)}</span>${x.notes?'<br>'+esc(x.notes):''}
+  <div class="row"><button data-act="editExpense" data-id="${x.id}">${L('تعديل','Edit')}</button>
+  <button class="red" data-act="delExpense" data-id="${x.id}">${L('حذف','Delete')}</button></div></div>`).join('')
+  :`<div class="card">${L('لا توجد مصروفات','No expenses')}</div>`);
 }
 
 function drawYear(){
@@ -226,7 +262,7 @@ const screens={
       [L('العنوان','Address'),p.address],[L('أول زيارة','First visit'),p.first],[L('الحساسية والأدوية','Allergies'),p.allergies],[L('ملاحظات','Notes'),p.notes]];
     return `<div class="card">${rows.map(([k,v])=>`<p><b>${k}:</b> ${esc(v||'—')}</p>`).join('')}
     <div class="row">
-    <button class="green" data-act="whatsappPatient" data-id="${p.id}">${L('🟢 إرسال واتساب','🟢 WhatsApp')}</button>
+    <button class="green" data-act="whatsappPatient" data-id="${p.id}">${waLabel()}</button>
     <button data-act="editPatient" data-id="${p.id}">${L('تعديل','Edit')}</button>
     <button class="red" data-act="delPatient" data-id="${p.id}">${L('حذف الملف','Delete file')}</button></div></div>
     <button class="green full" data-act="newVisit" data-id="${p.id}">${L('➕ زيارة جديدة','➕ New visit')}</button>
@@ -248,7 +284,8 @@ const screens={
     ${field('etitle',L('عنوان المصروف','Title'))}${field('eamount',L('المبلغ (ج.م)','Amount (EGP)'),'','number')}
     <label for="ecat">${L('نوع المصروف','Category')}</label><select id="ecat">${Object.entries(CATS).map(([k,v])=>`<option value="${k}" ${k==='عام'?'selected':''}>${L(...v)}</option>`).join('')}</select>
     ${field('edate',L('تاريخ المصروف','Date'),today(),'date')}${field('enotes',L('ملاحظات','Notes'))}
-    <button class="red full" data-act="saveExpense">${L('💾 حفظ المصروف','💾 Save expense')}</button></div>
+    <button class="red full" data-act="saveExpense" id="esave" data-id="">${L('💾 حفظ المصروف','💾 Save expense')}</button>
+    <button class="gray full" data-act="cancelExpense" id="ecancel" hidden>${L('إلغاء التعديل','Cancel edit')}</button></div>
     <div class="card">${field('year',L('📅 ملخص السنة','📅 Year summary'),today().slice(0,4),'number')}</div><div id="year_out"></div>`;
   },
   settings(){
@@ -311,6 +348,10 @@ function render(){
       catch{alert(L('تعذر حفظ الملف!','Could not save the file!'))}
       e.target.value='';drawFiles(pid);
     };
+  }
+  if(view==='visit'||view==='editv'){
+    $('#teeth').dir='ltr';$('#teeth').oninput=markTeeth;markTeeth();
+    if($('.tooth.on[data-id^="5"],.tooth.on[data-id^="6"],.tooth.on[data-id^="7"],.tooth.on[data-id^="8"]'))$('.chart details').open=true;
   }
   if(view==='visit'){
     $('#tid').onchange=()=>{const t=treatment(+val('tid'));$('#total').value=t?t.total:'';$('#total').readOnly=!!t};
@@ -376,13 +417,36 @@ const acts={
     if(!confirm(L('حذف الملف؟','Delete this file?')))return;
     await req(store('readwrite').delete(key));drawFiles(param);
   },
-  async saveExpense(){
+  async saveExpense(id){
     const title=val('etitle'),raw=val('eamount'),amount=+raw,date=val('edate');
     if(raw===''||!(amount>=0))return alert(L('أدخل مبلغ صحيح غير سالب.','Enter a valid, non-negative amount.'));
     if(!title||!date)return alert(L('اكتب عنوان المصروف والتاريخ.','Enter a title and date.'));
-    (db.expenses=db.expenses||[]).push({id:newId(),title,amount:money(amount),date,cat:val('ecat'),notes:val('enotes')});
-    await save();alert(L('تم تسجيل المصروف','Expense saved'));
-    $('#etitle').value=$('#eamount').value=$('#enotes').value='';drawAccounts();drawYear();
+    const data={title,amount:money(amount),date,cat:val('ecat'),notes:val('enotes')};
+    const old=id?(db.expenses||[]).find(x=>x.id===+id):null;
+    if(old)Object.assign(old,data);else (db.expenses=db.expenses||[]).push({id:newId(),...data});
+    await save();alert(old?L('تم تعديل المصروف','Expense updated'):L('تم تسجيل المصروف','Expense saved'));
+    acts.cancelExpense();drawAccounts();drawYear();
+  },
+  editExpense(id){
+    const x=db.expenses.find(e=>e.id===+id);if(!x)return;
+    $('#etitle').value=x.title;$('#eamount').value=x.amount;$('#ecat').value=x.cat;$('#edate').value=x.date;$('#enotes').value=x.notes||'';
+    $('#esave').dataset.id=x.id;$('#esave').textContent=L('💾 حفظ التعديل','💾 Save changes');$('#ecancel').hidden=false;
+    $('#etitle').scrollIntoView({block:'center'});
+  },
+  cancelExpense(){
+    $('#etitle').value=$('#eamount').value=$('#enotes').value='';$('#ecat').value='عام';$('#edate').value=today();
+    $('#esave').dataset.id='';$('#esave').textContent=L('💾 حفظ المصروف','💾 Save expense');$('#ecancel').hidden=true;
+  },
+  async delExpense(id){
+    if(!confirm(L('حذف المصروف؟','Delete this expense?')))return;
+    db.expenses=db.expenses.filter(x=>x.id!==+id);await save();
+    if($('#esave').dataset.id===id)acts.cancelExpense();
+    drawAccounts();drawYear();
+  },
+  tooth(id){
+    const list=teethList();
+    $('#teeth').value=(list.includes(id)?list.filter(t=>t!==id):[...list,id]).join(', ');
+    markTeeth();
   },
   async delPatient(id){
     if(!confirm(L('حذف ملف المريض وكل بياناته ومواعيده؟','Delete this patient and all their data?')))return;
