@@ -60,10 +60,108 @@ function patientForm(p={}){
   <button class="green full" data-act="savePatient" data-id="${esc(p.id||'')}">${L('حفظ','Save')}</button></div>`;
 }
 
+/* ---------- visits & files ---------- */
+const money=v=>Math.round((+v||0)*100)/100;
+const fmt=v=>money(v).toLocaleString('en',{minimumFractionDigits:2});
+const treatment=id=>db.treatments.find(t=>t.id===id);
+const paidOn=(tid,skip)=>money(db.visits.filter(v=>v.tid===tid&&v.id!==skip).reduce((n,v)=>n+v.paid,0));
+const newId=()=>db.nextId=(db.nextId||0)+1;
+const nowStamp=()=>today()+'T'+new Date().toTimeString().slice(0,5);
+const store=m=>idb.transaction('s',m).objectStore('s');
+const fileRange=pid=>IDBKeyRange.bound('file:'+pid,'file:'+pid+'￿');
+const fileKeys=pid=>req(store('readonly').getAllKeys(fileRange(pid||'')));
+
+function saveVisit(pid,id,d){
+  const v=id?db.visits.find(x=>x.id===id):null;
+  const tid=v?v.tid:d.tid, t=tid?treatment(tid):null;
+  const total=money(v||!t?d.total:t.total), paid=money(d.paid), others=t?paidOn(t.id,id):0;
+  if(!(total>=0&&paid>=0))return L('أدخل أرقام صحيحة وغير سالبة.','Enter valid, non-negative numbers.');
+  if(total<others)return L('الإجمالي أقل من المدفوع في باقي الزيارات: ','Total is below what other visits paid: ')+fmt(others);
+  if(paid>money(total-others))return L('المدفوع أكبر من المتبقي: ','Paid exceeds the remaining: ')+fmt(total-others);
+  if(t&&total===0&&db.visits.some(x=>x.tid===t.id&&x.id!==id))return L('العلاج مرتبط بزيارات أخرى.','Treatment has other visits.');
+  let link=t?t.id:null;
+  if(total>0){
+    if(!t){link=newId();db.treatments.push({id:link,pid,desc:d.procedure,total,date:d.date})}
+    else{t.total=total;if(v&&db.visits.filter(x=>x.tid===t.id).length===1){t.date=d.date;t.desc=d.procedure}}
+  }else if(t){db.treatments=db.treatments.filter(x=>x!==t);link=null}
+  const data={date:d.date,complaint:d.complaint,diagnosis:d.diagnosis,teeth:d.teeth,procedure:d.procedure,paid,tid:link};
+  if(v)Object.assign(v,data);else db.visits.push({id:newId(),pid,...data});
+  return '';
+}
+
+function visitCards(pid){
+  const list=db.visits.filter(v=>v.pid===pid).sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
+  if(!list.length)return `<div class="card">${L('لا توجد زيارات','No visits')}</div>`;
+  return list.map(v=>{const t=treatment(v.tid);
+    const upto=t?db.visits.filter(x=>x.tid===v.tid&&(x.date<v.date||(x.date===v.date&&x.id<=v.id))).reduce((n,x)=>n+x.paid,0):0;
+    return `<div class="card"><b dir="ltr">${esc(v.date.replace('T',' '))}</b><br>
+    ${[[L('الشكوى','Complaint'),v.complaint],[L('التشخيص','Diagnosis'),v.diagnosis],[L('الأسنان','Teeth'),v.teeth],[L('الإجراء','Procedure'),v.procedure]]
+      .map(([k,x])=>`${k}: ${esc(x||'—')}<br>`).join('')}
+    <b>${L('الإجمالي','Total')}: ${fmt(t?t.total:0)} | ${L('المدفوع','Paid')}: ${fmt(v.paid)} | ${L('المتبقي','Remaining')}: ${fmt(t?t.total-upto:0)}</b>
+    <div class="row"><button data-act="editVisit" data-id="${v.id}">${L('تعديل الزيارة','Edit visit')}</button></div></div>`}).join('');
+}
+
+function visitForm(v){
+  const t=v&&treatment(v.tid);
+  const open=db.treatments.filter(x=>x.pid===(v?v.pid:param)&&x.total-paidOn(x.id)>0);
+  return `<div class="card">${v?'':`<label for="tid">${L('العلاج','Treatment')}</label><select id="tid"><option value="">${L('➕ علاج جديد','➕ New treatment')}</option>
+    ${open.map(x=>`<option value="${x.id}">${esc(x.desc||L('علاج','Treatment'))} — ${L('المتبقي','Remaining')} ${fmt(x.total-paidOn(x.id))}</option>`).join('')}</select>`}
+  ${field('complaint',L('الشكوى','Complaint'),v?.complaint)}${field('diagnosis',L('التشخيص','Diagnosis'),v?.diagnosis)}
+  ${field('teeth',L('السن المعني','Tooth'),v?.teeth)}${field('procedure',L('الإجراء الطبي','Procedure'),v?.procedure)}
+  ${field('total',L('الإجمالي (ج.م)','Total (EGP)'),t?t.total:v?0:'','number')}${field('paid',L('المدفوع (ج.م)','Paid (EGP)'),v?v.paid:'','number')}
+  ${field('vdate',L('تاريخ ووقت الحضور','Visit date & time'),v?v.date:nowStamp(),'datetime-local')}
+  <button class="green full" data-act="saveVisit" data-id="${v?v.id:''}">${L('حفظ الزيارة','Save visit')}</button></div>`;
+}
+
+async function drawFiles(pid){
+  const keys=await fileKeys(pid), box=$('#files');
+  const files=await Promise.all(keys.map(k=>req(store('readonly').get(k))));
+  if(!box||!box.isConnected)return;
+  box.innerHTML='';
+  files.forEach((f,i)=>{
+    const d=document.createElement('div');d.className='card';
+    const url=URL.createObjectURL(f.blob);
+    d.innerHTML=(f.blob.type.startsWith('image/')?`<img src="${url}" style="max-width:100%;border-radius:8px"><br>`:'')+
+      `<a href="${url}" download="${esc(f.name)}">${esc(f.name)}</a>
+      <div class="row"><button class="red" data-act="delFile" data-id="${esc(keys[i])}">${L('حذف','Delete')}</button></div>`;
+    box.append(d);
+  });
+}
+
+/* ---------- accounts ---------- */
+const CATS={'المعمل':['المعمل','Lab'],'الخامات':['الخامات','Materials'],'عام':['عام','General']};
+const ROWS=[['total_cost','إجمالي تكلفة العلاج','Total treatment cost'],['collected','الإيرادات المحصلة','Collected income'],
+  ['lab','مصروفات المعمل','Lab expenses'],['materials','مصروفات الخامات','Material expenses'],['general','المصروفات العامة','General expenses'],
+  ['expenses','إجمالي المصروفات','Total expenses'],['net','صافي الربح','Net profit'],['remaining','المتبقي على المرضى','Outstanding'],
+  ['visits','عدد الزيارات','Visits'],['appts','عدد المواعيد','Appointments']];
+function monthAccounts(ym){
+  const inM=x=>x.date.startsWith(ym), sum=(a,f)=>money(a.reduce((n,x)=>n+f(x),0));
+  const t=db.treatments.filter(inM), v=db.visits.filter(inM), e=(db.expenses||[]).filter(inM);
+  const cat=c=>sum(e.filter(x=>x.cat===c),x=>x.amount);
+  const collected=sum(v,x=>x.paid), expenses=sum(e,x=>x.amount);
+  return {total_cost:sum(t,x=>x.total),collected,lab:cat('المعمل'),materials:cat('الخامات'),general:cat('عام'),expenses,
+    net:money(collected-expenses),remaining:sum(t,x=>x.total-paidOn(x.id)),visits:v.length,appts:db.appointments.filter(inM).length};
+}
+const accCard=(title,d)=>`<div class="card"><b>${title}</b><br>${ROWS.map(([k,a,e])=>{
+  const x=k==='visits'||k==='appts'?d[k]:fmt(d[k]);return `${L(a,e)}: ${k==='net'?`<b>${x}</b>`:x}<br>`}).join('')}</div>`;
+function drawAccounts(){
+  const ym=val('month');if(!/^\d{4}-\d{2}$/.test(ym))return;
+  $('#month_out').innerHTML=accCard(L('💰 حسابات شهر ','💰 Month ')+ym,monthAccounts(ym));
+}
+function drawYear(){
+  const y=val('year');if(!/^\d{4}$/.test(y))return;
+  const months=Array.from({length:12},(_,i)=>String(i+1).padStart(2,'0')), data=months.map(m=>monthAccounts(y+'-'+m));
+  const total=Object.fromEntries(ROWS.map(([k])=>[k,money(data.reduce((n,d)=>n+d[k],0))]));
+  $('#year_out').innerHTML=accCard(L('إجمالي سنة ','Year total ')+y,total)+
+    data.map((d,i)=>`<details><summary class="card">${months[i]}/${y} — ${L('صافي','Net')}: ${fmt(d.net)}</summary>${accCard(months[i]+'/'+y,d)}</details>`).join('');
+}
+
 /* ---------- screens ---------- */
 const screens={
   dashboard(){
-    return `<div class="card">${L('إجمالي المرضى','Total patients')}: <b>${db.patients.length}</b></div>
+    const d=db.visits.filter(v=>v.date.startsWith(today()));
+    const money_=can('accounts')?`<br>${L('دخل اليوم','Income today')}: <b>${fmt(d.reduce((n,v)=>n+v.paid,0))}</b><br>${L('المتأخرات','Outstanding')}: <b>${fmt(db.treatments.reduce((n,t)=>n+t.total-paidOn(t.id),0))}</b>`:'';
+    return `<div class="card">${L('إجمالي المرضى','Total patients')}: <b>${db.patients.length}</b><br>${L('زيارات اليوم','Visits today')}: <b>${d.length}</b>${money_}</div>
     <h3>${L('مواعيد اليوم','Today\'s appointments')}</h3>${apptCards(db.appointments.filter(a=>a.date===today()).sort(byTime))}`;
   },
   new_patient:()=>patientForm(),
@@ -77,13 +175,28 @@ const screens={
       [L('العنوان','Address'),p.address],[L('أول زيارة','First visit'),p.first],[L('الحساسية والأدوية','Allergies'),p.allergies],[L('ملاحظات','Notes'),p.notes]];
     return `<div class="card">${rows.map(([k,v])=>`<p><b>${k}:</b> ${esc(v||'—')}</p>`).join('')}
     <div class="row"><button data-act="editPatient" data-id="${p.id}">${L('تعديل','Edit')}</button>
-    <button class="red" data-act="delPatient" data-id="${p.id}">${L('حذف الملف','Delete file')}</button></div></div>`;
+    <button class="red" data-act="delPatient" data-id="${p.id}">${L('حذف الملف','Delete file')}</button></div></div>
+    <button class="green full" data-act="newVisit" data-id="${p.id}">${L('➕ زيارة جديدة','➕ New visit')}</button>
+    <h3>${L('سجل الزيارات','Visit history')}</h3>${visitCards(p.id)}
+    <h3>${L('📁 الأشعة والصور والمستندات','📁 X-rays, photos & documents')}</h3>
+    <input id="upload" type="file" accept="image/*,application/pdf" multiple><div id="files" style="margin-top:10px"></div>`;
   },
+  visit:()=>visitForm(),
+  editv:()=>visitForm(db.visits.find(v=>v.id===+param)),
   appointments(){
     return `<div class="card">${field('code',L('كود المريض','Patient code'))}<p id="who">—</p>
     ${field('date',L('التاريخ','Date'),param||today(),'date')}<label for="time">${L('الساعة','Time')}</label><select id="time"></select>
     ${field('reason',L('سبب الزيارة','Reason'))}<button class="green full" data-act="book">${L('حجز موعد','Book')}</button></div>
     ${apptCards([...db.appointments].sort(byTime),true)}`;
+  },
+  accounts(){
+    return `<div class="card">${field('month',L('الشهر','Month'),today().slice(0,7),'month')}</div><div id="month_out"></div>
+    <div class="card"><b>${L('➕ تسجيل مصروف جديد للعيادة','➕ New clinic expense')}</b>
+    ${field('etitle',L('عنوان المصروف','Title'))}${field('eamount',L('المبلغ (ج.م)','Amount (EGP)'),'','number')}
+    <label for="ecat">${L('نوع المصروف','Category')}</label><select id="ecat">${Object.entries(CATS).map(([k,v])=>`<option value="${k}" ${k==='عام'?'selected':''}>${L(...v)}</option>`).join('')}</select>
+    ${field('edate',L('تاريخ المصروف','Date'),today(),'date')}${field('enotes',L('ملاحظات','Notes'))}
+    <button class="red full" data-act="saveExpense">${L('💾 حفظ المصروف','💾 Save expense')}</button></div>
+    <div class="card">${field('year',L('📅 ملخص السنة','📅 Year summary'),today().slice(0,4),'number')}</div><div id="year_out"></div>`;
   },
   settings(){
     return `<div class="card"><b>${esc(user.name)} — ${user.role}</b>
@@ -100,8 +213,8 @@ const screens={
   }
 };
 const MENU=[['dashboard','🏠 Dashboard','🏠 Dashboard'],['patients','👤 المرضى والبحث','👤 Patients'],['new_patient','➕ مريض جديد','➕ New Patient'],
-  ['appointments','📅 إدارة المواعيد','📅 Appointments'],['settings','⚙️ إعدادات الحساب','⚙️ Settings'],['backup','💾 نسخة احتياطية','💾 Backup']];
-const TITLES={file:['ملف المريض','Patient File'],edit:['تعديل البيانات','Edit Patient']};
+  ['appointments','📅 إدارة المواعيد','📅 Appointments'],['accounts','💰 الحسابات والمصروفات','💰 Accounts & Expenses'],['settings','⚙️ إعدادات الحساب','⚙️ Settings'],['backup','💾 نسخة احتياطية','💾 Backup']];
+const TITLES={file:['ملف المريض','Patient File'],edit:['تعديل البيانات','Edit Patient'],visit:['زيارة جديدة','New Visit'],editv:['تعديل الزيارة','Edit Visit']};
 
 function render(){
   document.documentElement.dir=lang==='AR'?'rtl':'ltr';document.documentElement.lang=lang.toLowerCase();
@@ -137,6 +250,20 @@ function render(){
     $('#code').oninput=()=>{const c=val('code'),p=patient(c),w=$('#who');
       w.className=p?'ok':c?'warn':'';w.textContent=p?`${p.name} — ${p.phone}`:c?L('⚠️ المريض غير مسجل','⚠️ Patient not registered'):'—';};
   }
+  if(view==='file'){
+    const pid=param;drawFiles(pid);
+    $('#upload').onchange=async e=>{
+      try{let i=0;for(const f of e.target.files)await req(store('readwrite').put({pid,name:f.name,blob:f},`file:${pid}:${Date.now()}-${i++}`));}
+      catch{alert(L('تعذر حفظ الملف!','Could not save the file!'))}
+      e.target.value='';drawFiles(pid);
+    };
+  }
+  if(view==='visit'){
+    $('#tid').onchange=()=>{const t=treatment(+val('tid'));$('#total').value=t?t.total:'';$('#total').readOnly=!!t};
+  }
+  if(view==='accounts'){
+    $('#month').onchange=drawAccounts;$('#year').oninput=drawYear;drawAccounts();drawYear();
+  }
   if(view==='backup')$('#restore').onchange=restore;
 }
 
@@ -145,6 +272,11 @@ async function restore(e){
     const d=JSON.parse(await e.target.files[0].text());
     if(!['users','patients','appointments','visits','treatments','payments'].every(k=>Array.isArray(d[k]))||!d.users.length)throw 0;
     if(!confirm(L('هيتم استبدال كل البيانات الحالية. متأكد؟','All current data will be replaced. Continue?')))return;
+    const files=[];
+    for(const f of d.files||[])files.push([f.key,{pid:f.pid,name:f.name,blob:await(await fetch(f.data)).blob()}]);
+    delete d.files;
+    await req(store('readwrite').delete(fileRange('')));
+    for(const [k,f] of files)await req(store('readwrite').put(f,k));
     db=d;await save();user=null;render();
   }catch{alert(L('ملف غير صالح','Invalid file'))}
 }
@@ -168,8 +300,31 @@ const acts={
       alert(L('تم تسجيل المريض. الكود: ','Patient registered. Code: ')+code);go('dashboard');
     }
   },
+  newVisit:id=>go('visit',id),
+  editVisit:id=>go('editv',id),
+  async saveVisit(id){
+    const old=id?db.visits.find(v=>v.id===+id):null, pid=old?old.pid:param;
+    if(!val('vdate'))return alert(L('اكتب التاريخ والوقت.','Enter date and time.'));
+    const d=Object.fromEntries(['complaint','diagnosis','teeth','procedure','total','paid'].map(k=>[k,val(k)]));
+    const err=saveVisit(pid,old?old.id:null,{...d,date:val('vdate'),tid:old?null:+val('tid')||null});
+    if(err)return alert(err);
+    await save();go('file',pid);
+  },
+  async delFile(key){
+    if(!confirm(L('حذف الملف؟','Delete this file?')))return;
+    await req(store('readwrite').delete(key));drawFiles(param);
+  },
+  async saveExpense(){
+    const title=val('etitle'),raw=val('eamount'),amount=+raw,date=val('edate');
+    if(raw===''||!(amount>=0))return alert(L('أدخل مبلغ صحيح غير سالب.','Enter a valid, non-negative amount.'));
+    if(!title||!date)return alert(L('اكتب عنوان المصروف والتاريخ.','Enter a title and date.'));
+    (db.expenses=db.expenses||[]).push({id:newId(),title,amount:money(amount),date,cat:val('ecat'),notes:val('enotes')});
+    await save();alert(L('تم تسجيل المصروف','Expense saved'));
+    $('#etitle').value=$('#eamount').value=$('#enotes').value='';drawAccounts();drawYear();
+  },
   async delPatient(id){
     if(!confirm(L('حذف ملف المريض وكل بياناته ومواعيده؟','Delete this patient and all their data?')))return;
+    await req(store('readwrite').delete(fileRange(id+':')));
     db.patients=db.patients.filter(p=>p.id!==id);
     for(const k of ['appointments','visits','treatments','payments'])db[k]=db[k].filter(x=>x.pid!==id);
     await save();go('patients');
@@ -198,7 +353,13 @@ const acts={
   },
   async saveClinic(){db.clinic=val('clinic');await save();alert(L('تم الحفظ','Saved'));render()},
   async export(){
-    const file=new File([JSON.stringify(db)],`clinic_backup_${today()}.json`,{type:'application/json'});
+    const files=[];
+    for(const key of await fileKeys()){
+      const f=await req(store('readonly').get(key));
+      const data=await new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(r.result);r.readAsDataURL(f.blob)});
+      files.push({key,pid:f.pid,name:f.name,data});
+    }
+    const file=new File([JSON.stringify({...db,files})],`clinic_backup_${today()}.json`,{type:'application/json'});
     if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file]})}catch{}return}
     const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click();
   }
