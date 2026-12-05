@@ -38,6 +38,50 @@ const normCode=c=>{c=String(c||'').trim().toUpperCase();const m=c.match(/^(?:P-)
 const patient=c=>db.patients.find(p=>p.id===normCode(c));
 const taken=d=>new Set(db.appointments.filter(a=>a.date===d&&a.status!=='absent').map(a=>a.time));
 const STATUS={upcoming:['قادم','Upcoming'],present:['حضر ✅','Present ✅'],absent:['لم يحضر ❌','Absent ❌']};
+
+/* ---------- WhatsApp ---------- */
+function whatsappNumber(raw){
+  let n=String(raw||'').replace(/\D/g,'');
+
+  if(n.startsWith('0020')) n=n.slice(4);
+  else if(n.startsWith('20')) n=n.slice(2);
+
+  if(n.startsWith('0')) n=n.slice(1);
+
+  if(!/^1[0125]\d{8}$/.test(n)) return '';
+
+  return '20'+n;
+}
+
+function openWhatsApp(p,a=null){
+  if(!p || !p.phone){
+    alert(L('لا يوجد رقم هاتف مسجل للمريض.','No phone number is saved for this patient.'));
+    return;
+  }
+
+  const phone=whatsappNumber(p.phone);
+
+  if(!phone){
+    alert(L('رقم الهاتف غير صالح. راجع الرقم في ملف المريض.','Invalid phone number. Check the patient file.'));
+    return;
+  }
+
+  const message=a
+    ? L(
+      `أهلاً يا ${p.name}، بنفكرك بموعدك في العيادة يوم ${a.date} الساعة ${a.time}. نتمنى نشوفك على خير.`,
+      `Hello ${p.name}, this is a reminder of your clinic appointment on ${a.date} at ${a.time}. We look forward to seeing you.`
+    )
+    : L(
+      `أهلاً يا ${p.name}، بنبعت لحضرتك رسالة من العيادة. نتمنى تكون بخير.`,
+      `Hello ${p.name}, this is a message from the clinic. We hope you are doing well.`
+    );
+
+  window.open(
+    `https://wa.me/${phone}?text=${encodeURIComponent(message)}`,
+    '_blank'
+  );
+}
+
 function go(v,p){view=v;param=p??null;render();scrollTo(0,0)}
 const field=(id,label,val='',type='text')=>`<label for="${id}">${label}</label><input id="${id}" type="${type}" value="${esc(val)}" autocomplete="off">`;
 const area=(id,label,val='')=>`<label for="${id}">${label}</label><textarea id="${id}" rows="3">${esc(val)}</textarea>`;
@@ -47,10 +91,13 @@ function apptCards(list,del){
   if(!list.length)return `<div class="card">${L('لا توجد مواعيد','No appointments')}</div>`;
   return list.map(a=>{const p=patient(a.pid)||{};return `<div class="card"><b>${esc(p.name)}</b> (${esc(a.pid)})<br>
   ${esc(a.date)} — ${esc(a.time)} — <span dir="ltr">${esc(p.phone)}</span><br>${esc(a.reason)}<br>${L(...STATUS[a.status])}
-  <div class="row"><button class="green" data-act="present" data-id="${a.id}">${L('حضر','Present')}</button>
+  <div class="row">
+  <button class="green" data-act="whatsappAppt" data-id="${a.id}">${L('🟢 واتساب','🟢 WhatsApp')}</button>
+  <button class="green" data-act="present" data-id="${a.id}">${L('حضر','Present')}</button>
   <button class="gray" data-act="absent" data-id="${a.id}">${L('لم يحضر','Absent')}</button>
   ${del?`<button class="red" data-act="delAppt" data-id="${a.id}">${L('حذف','Delete')}</button>`:''}</div></div>`}).join('');
 }
+
 const byTime=(a,b)=>(a.date+a.time).localeCompare(b.date+b.time);
 
 function patientForm(p={}){
@@ -134,6 +181,7 @@ const ROWS=[['total_cost','إجمالي تكلفة العلاج','Total treatmen
   ['lab','مصروفات المعمل','Lab expenses'],['materials','مصروفات الخامات','Material expenses'],['general','المصروفات العامة','General expenses'],
   ['expenses','إجمالي المصروفات','Total expenses'],['net','صافي الربح','Net profit'],['remaining','المتبقي على المرضى','Outstanding'],
   ['visits','عدد الزيارات','Visits'],['appts','عدد المواعيد','Appointments']];
+
 function monthAccounts(ym){
   const inM=x=>x.date.startsWith(ym), sum=(a,f)=>money(a.reduce((n,x)=>n+f(x),0));
   const t=db.treatments.filter(inM), v=db.visits.filter(inM), e=(db.expenses||[]).filter(inM);
@@ -142,12 +190,15 @@ function monthAccounts(ym){
   return {total_cost:sum(t,x=>x.total),collected,lab:cat('المعمل'),materials:cat('الخامات'),general:cat('عام'),expenses,
     net:money(collected-expenses),remaining:sum(t,x=>x.total-paidOn(x.id)),visits:v.length,appts:db.appointments.filter(inM).length};
 }
+
 const accCard=(title,d)=>`<div class="card"><b>${title}</b><br>${ROWS.map(([k,a,e])=>{
   const x=k==='visits'||k==='appts'?d[k]:fmt(d[k]);return `${L(a,e)}: ${k==='net'?`<b>${x}</b>`:x}<br>`}).join('')}</div>`;
+
 function drawAccounts(){
   const ym=val('month');if(!/^\d{4}-\d{2}$/.test(ym))return;
   $('#month_out').innerHTML=accCard(L('💰 حسابات شهر ','💰 Month ')+ym,monthAccounts(ym));
 }
+
 function drawYear(){
   const y=val('year');if(!/^\d{4}$/.test(y))return;
   const months=Array.from({length:12},(_,i)=>String(i+1).padStart(2,'0')), data=months.map(m=>monthAccounts(y+'-'+m));
@@ -174,7 +225,9 @@ const screens={
     const rows=[[L('الكود','Code'),p.id],[L('الاسم','Name'),p.name],[L('الهاتف','Phone'),p.phone],[L('السن','Age'),p.age],
       [L('العنوان','Address'),p.address],[L('أول زيارة','First visit'),p.first],[L('الحساسية والأدوية','Allergies'),p.allergies],[L('ملاحظات','Notes'),p.notes]];
     return `<div class="card">${rows.map(([k,v])=>`<p><b>${k}:</b> ${esc(v||'—')}</p>`).join('')}
-    <div class="row"><button data-act="editPatient" data-id="${p.id}">${L('تعديل','Edit')}</button>
+    <div class="row">
+    <button class="green" data-act="whatsappPatient" data-id="${p.id}">${L('🟢 إرسال واتساب','🟢 WhatsApp')}</button>
+    <button data-act="editPatient" data-id="${p.id}">${L('تعديل','Edit')}</button>
     <button class="red" data-act="delPatient" data-id="${p.id}">${L('حذف الملف','Delete file')}</button></div></div>
     <button class="green full" data-act="newVisit" data-id="${p.id}">${L('➕ زيارة جديدة','➕ New visit')}</button>
     <h3>${L('سجل الزيارات','Visit history')}</h3>${visitCards(p.id)}
@@ -212,6 +265,7 @@ const screens={
     <label>${L('استرجاع من نسخة','Restore from backup')}</label><input id="restore" type="file" accept=".json"></div>`;
   }
 };
+
 const MENU=[['dashboard','🏠 Dashboard','🏠 Dashboard'],['patients','👤 المرضى والبحث','👤 Patients'],['new_patient','➕ مريض جديد','➕ New Patient'],
   ['appointments','📅 إدارة المواعيد','📅 Appointments'],['accounts','💰 الحسابات والمصروفات','💰 Accounts & Expenses'],['settings','⚙️ إعدادات الحساب','⚙️ Settings'],['backup','💾 نسخة احتياطية','💾 Backup']];
 const TITLES={file:['ملف المريض','Patient File'],edit:['تعديل البيانات','Edit Patient'],visit:['زيارة جديدة','New Visit'],editv:['تعديل الزيارة','Edit Visit']};
@@ -288,6 +342,14 @@ const acts={
   nav:id=>go(id),
   logout(){if(confirm(L('تسجيل الخروج؟','Log out?'))){user=null;render()}},
   open:id=>go('file',id),
+
+  whatsappPatient:id=>openWhatsApp(patient(id)),
+
+  whatsappAppt:id=>{
+    const a=db.appointments.find(x=>x.id===+id);
+    if(a)openWhatsApp(patient(a.pid),a);
+  },
+
   editPatient:id=>go('edit',id),
   async savePatient(id){
     if(!val('name')||!val('phone'))return alert(L('اسم المريض ورقم الهاتف مطلوبان!','Name and phone are required!'));
@@ -364,7 +426,9 @@ const acts={
     const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click();
   }
 };
+
 async function setStatus(id,s){db.appointments.find(a=>a.id===+id).status=s;await save();render()}
+
 document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(el)acts[el.dataset.act](el.dataset.id)});
 
 /* appointment alert (only while the app is open) */
