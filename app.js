@@ -1,5 +1,5 @@
 'use strict';
-const $=s=>document.querySelector(s)
+const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let lang='AR',db,user=null,fb=null,authReady=false,view='dashboard',param=null,idb;
 const L=(a,e)=>lang==='AR'?a:e;
