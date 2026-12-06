@@ -1,12 +1,29 @@
 'use strict';
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let lang='AR',db,user=null,view='dashboard',param=null,idb;
+let lang='AR',db,user=null,fb=null,authReady=false,view='dashboard',param=null,idb;
 const L=(a,e)=>lang==='AR'?a:e;
 const HOURS=Array.from({length:18},(_,i)=>String(i+6).padStart(2,'0')+':00');
 const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
 const RECEPTION=['dashboard','new_patient','appointments','settings'];
 const can=f=>user.role!=='Reception'||RECEPTION.includes(f);
+
+/* ---------- firebase (stage 1: sign-in only) ---------- */
+const FB_CONFIG={apiKey:"AIzaSyDqcPNmRZDUUW1qpAxmPnGSeT5kLe7mNYQ",authDomain:"dentaid-91a27.firebaseapp.com",projectId:"dentaid-91a27",
+  storageBucket:"dentaid-91a27.firebasestorage.app",messagingSenderId:"1070504573586",appId:"1:1070504573586:web:ac5d6831528d4e4446844b"};
+const DOCTOR_EMAIL='doctor@dentaid.com';
+const FB_BASE='https://www.gstatic.com/firebasejs/11.6.0/';
+async function fbInit(){
+  const [{initializeApp},A]=await Promise.all([import(FB_BASE+'firebase-app.js'),import(FB_BASE+'firebase-auth.js')]);
+  fb={A,auth:A.getAuth(initializeApp(FB_CONFIG))};
+}
+function authMsg(e){
+  const c=e&&e.code||'';
+  if(c==='auth/network-request-failed')return L('لا يوجد اتصال بالإنترنت.','No internet connection.');
+  if(c==='auth/too-many-requests')return L('محاولات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.','Too many attempts. Wait a bit and try again.');
+  if(c==='auth/weak-password')return L('كلمة المرور ضعيفة.','Password is too weak.');
+  return L('البريد الإلكتروني أو كلمة المرور غير صحيحة!','Invalid email or password!');
+}
 
 /* ---------- storage ---------- */
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
@@ -289,10 +306,10 @@ const screens={
     <div class="card">${field('year',L('📅 ملخص السنة','📅 Year summary'),today().slice(0,4),'number')}</div><div id="year_out"></div>`;
   },
   settings(){
-    return `<div class="card"><b>${esc(user.name)} — ${user.role}</b>
-    ${field('old',L('كلمة المرور القديمة','Old password'),'','password')}${field('uname',L('اسم المستخدم الجديد','New username'),user.name)}
+    return `<div class="card"><b dir="ltr">${esc(user.name)}</b> — ${user.role==='Doctor'?L('الدكتور','Doctor'):L('الاستقبال','Reception')}
+    ${field('old',L('كلمة المرور الحالية','Current password'),'','password')}
     ${field('np',L('كلمة المرور الجديدة','New password'),'','password')}${field('np2',L('تأكيد كلمة المرور','Confirm password'),'','password')}
-    <button class="green full" data-act="saveUser">${L('حفظ بيانات الحساب','Save account')}</button></div>
+    <button class="green full" data-act="saveUser">${L('تغيير كلمة المرور','Change password')}</button></div>
     ${can('clinic_name')?`<div class="card">${field('clinic',L('اسم العيادة','Clinic name'),db.clinic)}
     <button class="full" data-act="saveClinic">${L('حفظ اسم العيادة','Save clinic name')}</button></div>`:''}`;
   },
@@ -311,14 +328,19 @@ function render(){
   document.documentElement.dir=lang==='AR'?'rtl':'ltr';document.documentElement.lang=lang.toLowerCase();
   const langBtn=`<button data-act="lang">${L('English','العربية')}</button>`;
   if(!user){
-    $('#app').innerHTML=`<main><h1 style="text-align:center">🦷 DentAid Pro</h1><form id="login" class="card">
-    ${field('u',L('اسم المستخدم','Username'))}${field('p',L('كلمة المرور','Password'),'','password')}
-    <button class="green full">${L('دخول','Login')}</button></form>${langBtn}</main>`;
-    $('#u').autocapitalize='none';
-    $('#login').onsubmit=async e=>{e.preventDefault();
-      const u=db.users.find(x=>x.name===val('u'));
-      if(u&&await hash(val('p'),u.pw.split('$')[0])===u.pw){user=u;go('dashboard')}
-      else alert(L('اسم المستخدم أو كلمة المرور غير صحيحة!','Invalid username or password!'));};
+    const box=!authReady&&fb?`<div class="card">${L('جارٍ التحميل…','Loading…')}</div>`
+      :!fb?`<div class="card">${L('تعذر الاتصال بالخدمة. تأكد من الإنترنت ثم أعد المحاولة.','Could not reach the service. Check your internet and retry.')}
+        <button class="full" data-act="reload">${L('إعادة المحاولة','Retry')}</button></div>`
+      :`<form id="login" class="card">${field('u',L('البريد الإلكتروني','Email'),'','email')}${field('p',L('كلمة المرور','Password'),'','password')}
+        <button class="green full">${L('دخول','Login')}</button></form>`;
+    $('#app').innerHTML=`<main><h1 style="text-align:center">🦷 DentAid Pro</h1>${box}${langBtn}</main>`;
+    if($('#login')){
+      $('#u').autocapitalize='none';$('#u').dir='ltr';
+      $('#login').onsubmit=async e=>{e.preventDefault();
+        const btn=e.target.querySelector('button');btn.disabled=true;
+        try{await fb.A.signInWithEmailAndPassword(fb.auth,val('u').toLowerCase(),$('#p').value)}
+        catch(err){alert(authMsg(err));btn.disabled=false}};
+    }
     return;
   }
   const title=TITLES[view]||MENU.find(m=>m[0]===view).slice(1);
@@ -372,7 +394,7 @@ async function restore(e){
     delete d.files;
     await req(store('readwrite').delete(fileRange('')));
     for(const [k,f] of files)await req(store('readwrite').put(f,k));
-    db=d;await save();user=null;render();
+    db=d;await save();go('dashboard');
   }catch{alert(L('ملف غير صالح','Invalid file'))}
 }
 
@@ -381,7 +403,7 @@ const acts={
   lang(){lang=lang==='AR'?'EN':'AR';render()},
   menu(){$('nav').hidden=!$('nav').hidden;$('.shade').hidden=$('nav').hidden},
   nav:id=>go(id),
-  logout(){if(confirm(L('تسجيل الخروج؟','Log out?'))){user=null;render()}},
+  async logout(){if(!confirm(L('تسجيل الخروج؟','Log out?')))return;await fb.A.signOut(fb.auth)},
   open:id=>go('file',id),
 
   whatsappPatient:id=>openWhatsApp(patient(id)),
@@ -470,13 +492,18 @@ const acts={
     db.appointments=db.appointments.filter(a=>a.id!==+id);await save();render();
   },
   async saveUser(){
-    const old=val('old'),name=val('uname'),np=val('np');
-    if(!old||!name||!np||!val('np2'))return alert(L('يجب إدخال جميع البيانات.','All fields are required.'));
-    if(np!==val('np2'))return alert(L('كلمتا المرور غير متطابقتين.','Passwords do not match.'));
-    if(await hash(old,user.pw.split('$')[0])!==user.pw)return alert(L('كلمة المرور القديمة غير صحيحة!','Old password is incorrect!'));
-    if(db.users.some(u=>u!==user&&u.name===name))return alert(L('اسم المستخدم مستخدم بالفعل.','Username already in use.'));
-    user.name=name;user.pw=await hash(np);await save();alert(L('تم التحديث','Updated'));go('dashboard');
+    const old=$('#old').value,np=$('#np').value;
+    if(!old||!np||!$('#np2').value)return alert(L('يجب إدخال جميع البيانات.','All fields are required.'));
+    if(np!==$('#np2').value)return alert(L('كلمتا المرور غير متطابقتين.','Passwords do not match.'));
+    if(np.length<8)return alert(L('كلمة المرور لازم تكون 8 حروف على الأقل.','Password must be at least 8 characters.'));
+    try{
+      const u=fb.auth.currentUser;
+      await fb.A.reauthenticateWithCredential(u,fb.A.EmailAuthProvider.credential(u.email,old));
+      await fb.A.updatePassword(u,np);
+      alert(L('تم تغيير كلمة المرور','Password changed'));go('dashboard');
+    }catch(err){alert(authMsg(err))}
   },
+  reload:()=>location.reload(),
   async saveClinic(){db.clinic=val('clinic');await save();alert(L('تم الحفظ','Saved'));render()},
   async export(){
     const files=[];
@@ -501,5 +528,12 @@ setInterval(()=>{if(!user)return;const now=new Date().toTimeString().slice(0,5);
   for(const a of db.appointments)if(a.date===today()&&a.time===now&&a.status==='upcoming'&&!alerted.has(a.id)){
     alerted.add(a.id);alert(L('🔔 حان الآن موعد: ','🔔 Appointment now: ')+(patient(a.pid)||{}).name)}},15000);
 
-load().then(render).catch(()=>{$('#app').textContent='تعذر فتح قاعدة البيانات / Could not open storage'});
+load().then(async()=>{
+  try{await fbInit()}catch{fb=null}
+  if(!fb)return render();
+  fb.A.onAuthStateChanged(fb.auth,u=>{
+    user=u?{name:u.email,role:u.email===DOCTOR_EMAIL?'Doctor':'Reception',uid:u.uid}:null;
+    authReady=true;view='dashboard';param=null;render();
+  });
+}).catch(()=>{$('#app').textContent='تعذر فتح قاعدة البيانات / Could not open storage'});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
