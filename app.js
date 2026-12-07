@@ -209,14 +209,16 @@ function stopSync(){if(cloud)cloud.unsubs.forEach(f=>{try{f()}catch{}});cloud=nu
 
 /* chat */
 const chatName=e=>e===DOCTOR_EMAIL?L('الدكتور','Doctor'):L('الأسيستانت','Assistant');
-const lastRead=()=>{try{return +localStorage.getItem('dentaid_chat_read')||0}catch{return 0}};
-const markRead=()=>{try{localStorage.setItem('dentaid_chat_read',String(Math.max(0,...chatMsgs.map(m=>m.ts||0))))}catch{}};
+const readKey=()=>'dentaid_chat_read_'+(user?user.name:'');
+const lastRead=()=>{try{return +localStorage.getItem(readKey())||0}catch{return 0}};
+const markRead=()=>{try{localStorage.setItem(readKey(),String(Math.max(0,...chatMsgs.map(m=>m.ts||0))))}catch{}};
 const unread=()=>user?chatMsgs.filter(m=>m.from!==user.name&&(m.ts||0)>lastRead()).length:0;
 function onChat(snap){
   const known=new Set(chatMsgs.map(m=>m.id));
   chatMsgs=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.ts||0)-(b.ts||0));
   const fresh=chatLoaded?chatMsgs.filter(m=>!known.has(m.id)&&m.from!==user.name):[];
-  chatLoaded=true;
+  const firstLoad=!chatLoaded;chatLoaded=true;
+  if(firstLoad&&view!=='chat'&&unread()>0)toast(L(`💬 عندك ${unread()} رسالة جديدة`,`💬 ${unread()} new message(s)`));
   if(view==='chat'){markRead();drawChat()}
   else if(fresh.length){const m=fresh[fresh.length-1];toast(`💬 ${chatName(m.from)}: ${m.text}`)}
   paintBadge();
@@ -233,7 +235,7 @@ function drawChat(){
 }
 function toast(t){
   let el=$('#toast');if(!el){el=document.createElement('div');el.id='toast';el.dataset.act='toastGo';document.body.append(el)}
-  el.textContent=t;el.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>el.hidden=true,6000);
+  el.textContent=t;el.hidden=false; /* stays until tapped or the chat is opened */
 }
 function paintBadge(){
   const n=unread(),d=$('#dot');if(d)d.textContent=n?' 🔴':'';
@@ -582,7 +584,7 @@ function render(){
     $('#month').onchange=drawAccounts;$('#year').oninput=drawYear;drawAccounts();drawYear();
   }
   if(view==='backup')$('#restore').onchange=restore;
-  if(view==='chat'){drawChat.done=false;markRead();drawChat()}
+  if(view==='chat'){drawChat.done=false;markRead();drawChat();const tt=$('#toast');if(tt)tt.hidden=true}
   paintBadge();
 }
 
