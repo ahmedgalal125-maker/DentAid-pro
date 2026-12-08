@@ -15,9 +15,9 @@ const DOCTOR_EMAIL='doctor@dentaid.com';
 const FB_BASE='https://www.gstatic.com/firebasejs/11.6.0/';
 const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),ms))]);
 async function fbInit(){
-  const [{initializeApp},A]=await withTimeout(Promise.all([import(FB_BASE+'firebase-app.js'),import(FB_BASE+'firebase-auth.js')]),15000);
+  const [{initializeApp},A]=await withTimeout(Promise.all([import(FB_BASE+'firebase-app.js'),import(FB_BASE+'firebase-auth.js')]),60000);
   const app=initializeApp(FB_CONFIG);fb={A,auth:A.getAuth(app),app};
-  await withTimeout(fb.auth.authStateReady(),15000);
+  await withTimeout(fb.auth.authStateReady(),20000);
 }
 function authMsg(e){
   const c=e&&e.code||'';
@@ -61,7 +61,7 @@ const sj=o=>JSON.stringify(o,(k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Ob
 const READY_KEY='dentaid_cloud_v1';
 const cloudReady=()=>{try{return localStorage.getItem(READY_KEY)==='1'}catch{return false}};
 const sig=new Map();let sigClinic='',sigTimer=0,saveTimer=0,rTimer=0,syncErrShown=false;
-let cloud=null,chatMsgs=[],chatLoaded=false;
+let cloud=null,chatMsgs=[],chatLoaded=false,connecting=false,syncDeclined=false,syncRetries=0;
 
 function baseline(){for(const c of SYNC_ALL)sig.set(c,new Map((db[c]||[]).map(o=>[String(o.id),sj(o)])));sigClinic=db.clinic||''}
 async function loadSig(){
@@ -184,14 +184,14 @@ async function startSync(){
   cloud={on:false,first:{},unsubs:[],err:''};
   const me=cloud;
   try{
-    const FS=await withTimeout(import(FB_BASE+'firebase-firestore.js'),30000);
+    const FS=await withTimeout(import(FB_BASE+'firebase-firestore.js'),60000);
     let fs;
     try{fs=FS.initializeFirestore(fb.app,{localCache:FS.persistentLocalCache({tabManager:FS.persistentMultipleTabManager()})})}
     catch{fs=FS.getFirestore(fb.app)}
     Object.assign(me,{FS,fs});
-    if(!cloudReady()&&!(await firstConnect())){if(cloud===me)cloud=null;paintSync();return}
+    if(!cloudReady()&&!(await firstConnect())){if(cloud===me)cloud=null;syncDeclined=true;paintSync();return}
     if(cloud!==me)return;
-    me.on=true;pushChanges();
+    me.on=true;syncRetries=0;pushChanges();
     for(const c of syncCols())me.unsubs.push(FS.onSnapshot(FS.collection(fs,c),s=>applySnap(c,s),syncErr));
     me.unsubs.push(FS.onSnapshot(FS.doc(fs,'meta','clinic'),s=>{
       const nm=s.exists()?(s.data().name||''):'';
@@ -202,10 +202,11 @@ async function startSync(){
     paintSync();
   }catch(e){
     console.warn('startSync',e);if(cloud===me)cloud=null;paintSync();
+    if(syncRetries++<6)setTimeout(()=>{if(user&&!cloud&&fb)startSync()},Math.min(30000,5000*syncRetries));
     if(!/timeout|network|unavailable|Failed to fetch|dynamically/i.test(String(e&&(e.message||e.code)||'')))alert(L('تعذر بدء المزامنة: ','Could not start sync: ')+(e&&(e.code||e.message)||e));
   }
 }
-function stopSync(){if(cloud)cloud.unsubs.forEach(f=>{try{f()}catch{}});cloud=null;chatMsgs=[];chatLoaded=false;paintBadge();paintSync()}
+function stopSync(){syncDeclined=false;if(cloud)cloud.unsubs.forEach(f=>{try{f()}catch{}});cloud=null;chatMsgs=[];chatLoaded=false;paintBadge();paintSync()}
 
 /* chat */
 const chatName=e=>e===DOCTOR_EMAIL?L('الدكتور','Doctor'):L('الأسيستانت','Assistant');
@@ -230,7 +231,7 @@ function drawChat(){
     const me=m.from===user.name,d=new Date(m.ts||0),t=(d.toDateString()===new Date().toDateString()?'':(d.getMonth()+1)+'/'+d.getDate()+' ')+d.toTimeString().slice(0,5);
     return `<div class="msg ${me?'me':'they'}"><small>${esc(chatName(m.from))} · <span dir="ltr">${t}</span></small><div>${esc(m.text).replace(/\n/g,'<br>')}</div>
     ${user.role==='Doctor'?`<button class="x" data-act="delMsg" data-id="${esc(m.id)}" aria-label="delete">✕</button>`:''}</div>`}).join('')
-    :`<p style="text-align:center;opacity:.6">${cloud&&cloud.on?L('لا توجد رسائل بعد','No messages yet'):L('الشات يحتاج اتصال بالسحابة…','Chat needs the cloud connection…')}</p>`;
+    :`<p style="text-align:center;opacity:.6">${cloud&&cloud.on?L('لا توجد رسائل بعد','No messages yet'):cloudWait()}</p>`;
   if(atEnd||!drawChat.done)box.scrollTop=box.scrollHeight;drawChat.done=true;
 }
 function toast(t){
@@ -241,7 +242,9 @@ function paintBadge(){
   const n=unread(),d=$('#dot');if(d)d.textContent=n?' 🔴':'';
   const b=document.querySelector('nav [data-id=chat]');if(b)b.textContent=L('💬 الشات','💬 Chat')+(n?` (${n})`:'');
 }
-const syncIcon=()=>!user||!cloud||!cloud.on?'':cloud.err?'⚠️':navigator.onLine?'☁️':'📴';
+const syncIcon=()=>!user?'':cloud&&cloud.on?(cloud.err?'⚠️':navigator.onLine?'☁️':'📴'):syncDeclined?'💾':(fb||connecting)?'⏳':'⚠️';
+const cloudWait=()=>fb||connecting?L('لسه بيتصل بالسحابة… استنى لحظات وحاول تاني.','Still connecting to the cloud… wait a moment and try again.')
+  :L('مفيش اتصال بالخدمة حالياً. تأكد من النت، وبيحاول تلقائياً.','No connection to the service right now. Check your internet; it keeps retrying.');
 function paintSync(){const s=$('#sync');if(s)s.textContent=syncIcon()}
 addEventListener('online',paintSync);addEventListener('offline',paintSync);
 document.head.insertAdjacentHTML('beforeend',`<style>
@@ -609,7 +612,10 @@ const acts={
   nav:id=>go(id),
   async logout(){
     if(!confirm(L('تسجيل الخروج؟','Log out?')))return;
-    if(!fb){try{await fbInit()}catch{return alert(L('تعذر تسجيل الخروج بدون إنترنت.','Cannot log out while offline.'))}}
+    if(!fb){ /* no connection: log out on this device now; the cloud account is signed out as soon as the connection returns */
+      try{localStorage.setItem('dentaid_signout','1');localStorage.removeItem('dentaid_email')}catch{}
+      stopSync();user=null;render();return;
+    }
     await fb.A.signOut(fb.auth);
   },
   open:id=>go('file',id),
@@ -714,7 +720,7 @@ const acts={
   reload:()=>location.reload(),
   sendMsg(){
     const t=$('#msg').value.trim();if(!t)return;
-    if(!cloud||!cloud.on)return alert(L('الشات يحتاج اتصال بالسحابة. تأكد من الإنترنت.','Chat needs the cloud connection. Check your internet.'));
+    if(!cloud||!cloud.on)return alert(cloudWait());
     const ts=Math.max(Date.now(),...chatMsgs.map(m=>(m.ts||0)+1));$('#msg').value='';
     cloud.FS.addDoc(cloud.FS.collection(cloud.fs,'chat'),{from:user.name,text:t.slice(0,2000),ts}).catch(syncErr);
   },
@@ -748,14 +754,14 @@ setInterval(()=>{if(!user)return;const now=new Date().toTimeString().slice(0,5);
     alerted.add(a.id);alert(L('🔔 حان الآن موعد: ','🔔 Appointment now: ')+(patient(a.pid)||{}).name)}},15000);
 
 const mkUser=e=>({name:e,role:e===DOCTOR_EMAIL?'Doctor':'Reception'});
-load().then(async()=>{
-  /* start instantly from the remembered session; Firebase connects in the background */
-  let cached='';try{cached=localStorage.getItem('dentaid_email')||''}catch{}
-  if(cached){user=mkUser(cached);authReady=true;fbBusy=false;view='dashboard'}
-  render();
-  try{await fbInit()}catch(e){fb=null;fbErr=String(e&&e.message||e)}
-  fbBusy=false;
-  if(!fb){if(!user)render();return}
+async function connectFb(){
+  if(fb||connecting)return;connecting=true;paintSync();
+  for(let i=0;i<8&&!fb;i++){
+    try{await fbInit()}catch(e){fb=null;fbErr=String(e&&e.message||e);await new Promise(r=>setTimeout(r,Math.min(30000,4000*(i+1))))}
+  }
+  connecting=false;fbBusy=false;
+  if(!fb){if(!user)render();paintSync();return}
+  try{if(localStorage.getItem('dentaid_signout')==='1'){await fb.A.signOut(fb.auth);localStorage.removeItem('dentaid_signout')}}catch{}
   fb.A.onAuthStateChanged(fb.auth,u=>{
     const was=user&&user.name;
     try{u?localStorage.setItem('dentaid_email',u.email):localStorage.removeItem('dentaid_email')}catch{}
@@ -763,5 +769,14 @@ load().then(async()=>{
     if(!u||was!==user.name){view='dashboard';param=null;render()}
     u?startSync():stopSync();
   });
+}
+addEventListener('online',()=>{if(!fb)connectFb();else if(user&&!cloud&&!syncDeclined)startSync()});
+load().then(async()=>{
+  /* start instantly from the remembered session; Firebase connects in the background (and keeps retrying) */
+  let cached='';try{cached=localStorage.getItem('dentaid_email')||''}catch{}
+  try{if(localStorage.getItem('dentaid_signout')==='1')cached=''}catch{}
+  if(cached){user=mkUser(cached);authReady=true;fbBusy=false;view='dashboard'}
+  render();
+  connectFb();
 }).catch(()=>{$('#app').textContent='تعذر فتح قاعدة البيانات / Could not open storage'});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
